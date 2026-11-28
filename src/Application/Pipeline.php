@@ -10,12 +10,13 @@ namespace TowerDNS\Application;
 use Laminas\Stratigility\Middleware\ErrorHandler;
 use Mezzio\Application;
 use Mezzio\Csrf\CsrfMiddleware;
-use Mezzio\Handler\NotFoundHandler;
 use Mezzio\Router\Middleware\DispatchMiddleware;
 use Mezzio\Router\Middleware\ImplicitHeadMiddleware;
 use Mezzio\Router\Middleware\ImplicitOptionsMiddleware;
+use Mezzio\Router\Middleware\MethodNotAllowedMiddleware;
 use Mezzio\Router\Middleware\RouteMiddleware;
 use Mezzio\Session\SessionMiddleware;
+use TowerDNS\Infrastructure\Http\Handler\NotFoundHandler;
 use TowerDNS\Infrastructure\Http\Middleware\AuthenticationMiddleware;
 use TowerDNS\Infrastructure\Http\Middleware\ClientIpMiddleware;
 use TowerDNS\Infrastructure\Http\Middleware\ForceHttpsMiddleware;
@@ -31,7 +32,7 @@ final class Pipeline
 {
     public static function configure(Application $app): void
     {
-        // Outermost: catch all errors and render an error page
+        // Outermost: catch exceptions raised by downstream middleware/handlers.
         $app->pipe(ErrorHandler::class);
 
         // Security headers on every response (including error pages)
@@ -69,6 +70,7 @@ final class Pipeline
         // Implicit HEAD/OPTIONS support
         $app->pipe(ImplicitHeadMiddleware::class);
         $app->pipe(ImplicitOptionsMiddleware::class);
+        $app->pipe(MethodNotAllowedMiddleware::class);
 
         // Dispatch matched route handler
         $app->pipe(DispatchMiddleware::class);

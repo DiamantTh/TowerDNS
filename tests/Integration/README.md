@@ -182,23 +182,39 @@ HTTP delivery of hashed JavaScript and CSS as identity, Brotli, and Zstandard.
 It also confirms rejection of a wrong DocumentRoot. The package-specific run
 uses PHP's built-in server. The separate `web-installer-http-test.sh` suite
 uses Apache/PHP 8.4 and performs HTTP installs with SQLite, MariaDB, and
-PostgreSQL. The Nginx/PHP-FPM configuration is documented but was not executed
-in an Nginx runtime in this environment. No real shared-hosting account or
-physical WebAuthn authenticator was available for testing.
+PostgreSQL. `nginx-fpm-test.sh` also executes Nginx/PHP-FPM in an isolated
+container environment. The test used a
+local TLS certificate and disposable SQLite install; no real shared-hosting
+account or physical WebAuthn authenticator was available.
 
 ### Native Backup- und Restore-Proben
 
-`tests/Integration/DatabaseBackupIntegrationTest.php` prüft SQLite lokal.
+`tests/Integration/DatabaseBackupIntegrationTest.php` prüft SQLite lokal und
+enthält native verschlüsselte MariaDB-/PostgreSQL-Roundtrips.
 Für die native Probe pro Servertyp zwei leere, getrennte Testdatenbanken
 bereitstellen. Die Quellnamen müssen `towerdns_backup_<name>_test` lauten und
 die Zielnamen `towerdns_restore_<name>_test`. Setze die DSNs für beide über
 `TOWERDNS_BACKUP_MARIADB_SOURCE_DSN` und `TOWERDNS_BACKUP_MARIADB_TARGET_DSN`
 beziehungsweise `TOWERDNS_BACKUP_POSTGRESQL_SOURCE_DSN` und
 `TOWERDNS_BACKUP_POSTGRESQL_TARGET_DSN`. Setze zusätzlich
-`TOWERDNS_BACKUP_TEST_CONFIRM=isolated-empty-databases`. Verwende die
-passenden nativen Clients im PATH. Beide Datenbanken bleiben nach der Probe
-für die Kontrolle erhalten und müssen vor einem erneuten Lauf neu eingerichtet
-werden. Ohne Freigabe und DSNs werden die beiden nativen Tests übersprungen.
+`TOWERDNS_BACKUP_TEST_CONFIRM=isolated-empty-databases`. Nutze native Clients,
+deren Major-Version zur Serverversion passt. Der mitgelieferte disposable
+Compose-Matrixlauf startet MariaDB 11.4 und PostgreSQL 16, erzeugt ausschließlich
+in diesen wegwerfbaren Instanzen passende Quell-/Zieldatenbanken und nutzt für
+PostgreSQL dessen 16er-Client aus dem Testcontainer. Er führt außerdem die
+historischen Phase-10/11-/Dependency-Upgrades durch:
+
+```sh
+sh tests/Integration/run-database-matrix.sh
+TOWERDNS_DB_MATRIX_HISTORICAL_ONLY=1 sh tests/Integration/run-database-matrix.sh
+```
+
+Im ersten Kommando werden danach die Compose-Datenbanken und Volumes entfernt.
+Im Modus `TOWERDNS_DB_MATRIX_USE_EXISTING=1` werden keine historischen Server-
+Upgrades gestartet. Für manuell bereitgestellte DSNs werden die Datenbanken
+nach der Probe nicht gelöscht; sie müssen vor einem erneuten Lauf ausdrücklich
+geleert und neu bestätigt werden. Ohne Freigabe und DSNs werden native Tests
+übersprungen.
 
 ```sh
 vendor/bin/phpunit tests/Integration/DatabaseBackupIntegrationTest.php --display-skipped

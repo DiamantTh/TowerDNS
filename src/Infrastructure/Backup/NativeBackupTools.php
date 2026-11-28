@@ -13,7 +13,7 @@ final readonly class NativeBackupTools
 
     public function dump(Connection $connection, string $type, string $destination): string
     {
-        $tool    = $type === 'mariadb' ? 'mariadb-dump' : 'pg_dump';
+        $tool    = $type === 'mariadb' ? 'mariadb-dump' : $this->configuredTool('pg_dump', 'TOWERDNS_PG_DUMP_BIN');
         $version = $type === 'postgresql' ? $this->postgresVersion($connection, $tool) : $this->version($tool);
         if ($type === 'mariadb') {
             $other = (int) $connection->fetchOne("SELECT COUNT(*) FROM information_schema.tables
@@ -48,10 +48,11 @@ final readonly class NativeBackupTools
             $this->version('mariadb');
             $this->databaseCommand($connection, $type, 'mariadb', ['--binary-mode', '--local-infile=0'], $source, null);
         } else {
-            $this->postgresVersion($connection, 'pg_restore');
+            $this->postgresVersion($connection, $this->configuredTool('pg_restore', 'TOWERDNS_PG_RESTORE_BIN'));
             $list = $this->scratch . '/restore-toc';
             try {
-                $this->run(['pg_restore', '--list', '--', $source], null, $list);
+                $restore = $this->configuredTool('pg_restore', 'TOWERDNS_PG_RESTORE_BIN');
+                $this->run([$restore, '--list', '--', $source], null, $list);
                 $toc = file_get_contents($list);
                 // The verified target already owns an empty public schema.
                 // Keep the table and data entries and skip creation of the schema itself.
@@ -62,7 +63,7 @@ final readonly class NativeBackupTools
                 $this->databaseCommand(
                     $connection,
                     $type,
-                    'pg_restore',
+                    $restore,
                     ['--single-transaction', '--exit-on-error', '--no-owner', '--no-acl', '--no-password', '--use-list=' . $list],
                     $source,
                     null,
@@ -77,7 +78,7 @@ final readonly class NativeBackupTools
 
     public function inspectPostgres(string $source): void
     {
-        $this->run(['pg_restore', '--list', '--', $source], null, null);
+        $this->run([$this->configuredTool('pg_restore', 'TOWERDNS_PG_RESTORE_BIN'), '--list', '--', $source], null, null);
     }
 
     /** @param list<string> $options */
@@ -159,6 +160,25 @@ final readonly class NativeBackupTools
                 unlink($path);
             }
         }
+    }
+
+    /**
+     * An explicit CLI-only override allows operators and isolated test matrices
+     * to select client tools matching their database server installation.
+     * Paths, rather than command fragments, keep invocation on the argv path.
+     */
+    private function configuredTool(string $default, string $environmentVariable): string
+    {
+        $configured = getenv($environmentVariable);
+        if ($configured === false || $configured === '') {
+            return $default;
+        }
+
+        if ($configured[0] !== '/' || !is_file($configured) || !is_executable($configured)) {
+            throw new BackupException(sprintf('%s must name an absolute executable file.', $environmentVariable));
+        }
+
+        return $configured;
     }
 
     private function privateText(string $path, string $contents): void

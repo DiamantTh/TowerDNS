@@ -295,13 +295,16 @@ final class DatabaseBackupIntegrationTest extends TestCase
                 $zone = (int) $source->fetchOne('SELECT id FROM managed_zones');
                 $this->prepareAlert($source, $zone, '2026-11-24 12:05:00');
                 $this->observeBogus($source, $zone, '2026-11-24 12:10:00');
-                self::assertSame($driver, $backup->create($source, $root . '/bundle')['database_type']);
-                $backup->verify($root . '/bundle');
-                $backup->restore($root . '/bundle', null, $target, 'offline-restore');
+                $manifest = $backup->create($source, $root . '/bundle', 'native-roundtrip-passphrase');
+                self::assertSame($driver, $manifest['database_type']);
+                self::assertIsArray($manifest['encryption']);
+                self::assertSame('secretstream_xchacha20poly1305', $manifest['encryption']['algorithm']);
+                $backup->verify($root . '/bundle', 'native-roundtrip-passphrase');
+                $backup->restore($root . '/bundle', null, $target, 'offline-restore', 'native-roundtrip-passphrase');
                 $this->assertContents($target, $key);
                 self::assertSame('dnssec_bogus', $target->fetchOne('SELECT active_status FROM dns_monitoring_alerts'));
                 self::assertSame('pending', $target->fetchOne('SELECT status FROM dns_monitoring_deliveries'));
-                $this->mustReject(fn(): array => $backup->restore($root . '/bundle', null, $target, 'offline-restore'), 'not empty');
+                $this->mustReject(fn(): array => $backup->restore($root . '/bundle', null, $target, 'offline-restore', 'native-roundtrip-passphrase'), 'not empty');
             } finally {
                 $source->close();
                 $target->close();

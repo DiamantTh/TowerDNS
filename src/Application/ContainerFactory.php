@@ -134,6 +134,7 @@ use TowerDNS\Infrastructure\Http\Handler\AccountRecoveryHandler;
 use TowerDNS\Infrastructure\Http\Handler\ForgotPasswordHandler;
 use TowerDNS\Infrastructure\Http\Handler\HealthHandler;
 use TowerDNS\Infrastructure\Http\Handler\LoginHandler;
+use TowerDNS\Infrastructure\Http\Handler\NotFoundHandler;
 use TowerDNS\Infrastructure\Http\Handler\ProviderCredentialsHandler;
 use TowerDNS\Infrastructure\Http\Handler\SchemaMigrationHandler;
 use TowerDNS\Infrastructure\Http\Handler\SystemSettingsHandler;
@@ -458,7 +459,8 @@ final class ContainerFactory
                 )
             ),
 
-            HealthHandler::class => \DI\autowire(),
+            HealthHandler::class   => \DI\autowire(),
+            NotFoundHandler::class => \DI\autowire(),
 
             SystemSettingsHandler::class => \DI\factory(
                 static fn(
