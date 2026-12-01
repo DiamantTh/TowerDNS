@@ -229,3 +229,21 @@ window counter is a best-effort application limit; requests arriving at the
 same time in multiple PHP workers can briefly exceed the configured count.
 Deployments that require strict volumetric protection should also rate-limit
 the API path at their trusted reverse proxy.
+
+### Local protocol lab (development only)
+
+The repository includes an explicit isolated DNSSEC/TLSA lab at
+[`docs/operations/phase-13-dane-lab.md`](operations/phase-13-dane-lab.md).
+It uses TowerDNS's CLI generator, local BIND and Unbound services, ephemeral
+RSA/ECDSA test certificates, and a one-connection SMTP STARTTLS fixture. The
+container has no network and no host ports. This provides a real protocol
+handshake against a private lab trust anchor, but does not validate the public
+DNS root, contact a DNS provider, or turn the product's SMTP DNS diagnostic
+into a network scanner. Its narrow DANE-EE 3/1/1 check is not a general-purpose
+validator for all TLSA usages.
+
+The lab's two-second TTL exists only to make the append → overlap → certificate
+switch → exact old-value removal sequence reproducible. It is not a safe
+production wait recommendation. For a real service, keep the old and new
+associations published while authoritative visibility and the applicable
+cache/TTL interval are established before activating the new certificate.
