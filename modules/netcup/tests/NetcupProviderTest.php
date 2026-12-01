@@ -109,6 +109,25 @@ final class NetcupProviderTest extends TestCase
         }
     }
 
+    public function testProviderErrorMessageCannotLeakCredentialLikeText(): void
+    {
+        $provider = $this->provider([
+            $this->response(['apisessionid' => 'session-fixture']),
+            new Response(200, ['Content-Type' => 'application/json'], json_encode([
+                'statuscode' => 4010, 'longmessage' => 'credential-canary', 'responsedata' => [],
+            ], JSON_THROW_ON_ERROR)),
+            $this->response(),
+        ]);
+
+        try {
+            $provider->listRecords('example.org');
+            self::fail('Expected provider rejection.');
+        } catch (NetcupAPIException $exception) {
+            self::assertStringNotContainsString('credential-canary', $exception->getMessage());
+            self::assertNull($exception->getPrevious());
+        }
+    }
+
     /** @param list<Response> $responses */
     private function provider(array $responses): NetcupProvider
     {

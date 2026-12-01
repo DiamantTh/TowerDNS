@@ -42,6 +42,7 @@ final class GoogleCloudDNSProviderTest extends TestCase
         } catch (ProviderRequestException $exception) {
             self::assertSame(403, $exception->getCode());
             self::assertStringNotContainsString('sensitive provider response', $exception->getMessage());
+            self::assertNull($exception->getPrevious());
         }
     }
 

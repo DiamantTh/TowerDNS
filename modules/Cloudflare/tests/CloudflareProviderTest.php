@@ -10,6 +10,8 @@ use GuzzleHttp\Client;
 use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Middleware;
+use GuzzleHttp\Promise\Create;
+use GuzzleHttp\Promise\PromiseInterface;
 use GuzzleHttp\Psr7\Response;
 use PHPUnit\Framework\TestCase;
 use Psr\Http\Message\RequestInterface;
@@ -82,6 +84,71 @@ final class CloudflareProviderTest extends TestCase
         self::assertStringEndsWith('/dns_records/record-1', $this->requests[2]->getUri()->getPath());
     }
 
+    public function testStatefulTargetedRolloverPreservesUnmanagedAndParallelRdata(): void
+    {
+        $rsa      = '3 1 1 ' . str_repeat('a', 64);
+        $ecdsa    = '3 1 1 ' . str_repeat('b', 64);
+        $edDsa    = '3 1 2 ' . str_repeat('c', 128);
+        $newRsa   = '3 1 1 ' . str_repeat('d', 64);
+        $external = '3 1 1 ' . str_repeat('e', 64);
+        $state    = (object) ['records' => [
+            ['id' => 'rsa-old', 'name' => '_443._tcp.example.org', 'type' => 'TLSA', 'ttl' => 1800, 'content' => $rsa],
+            ['id' => 'ecdsa-active', 'name' => '_443._tcp.example.org', 'type' => 'TLSA', 'ttl' => 1800, 'content' => $ecdsa],
+            ['id' => 'eddsa-active', 'name' => '_443._tcp.example.org', 'type' => 'TLSA', 'ttl' => 1800, 'content' => $edDsa],
+            ['id' => 'foreign-owner', 'name' => 'mail.example.org', 'type' => 'A', 'ttl' => 300, 'content' => '192.0.2.9'],
+        ]];
+        $handler = static function (RequestInterface $request) use ($state): PromiseInterface {
+            $method = $request->getMethod();
+            $path   = $request->getUri()->getPath();
+            if ($method === 'GET' && $path === '/client/v4/zones') {
+                $payload = ['result' => [['id' => 'zone-1', 'name' => 'example.org']], 'result_info' => ['total_pages' => 1]];
+            } elseif ($method === 'GET' && $path === '/client/v4/zones/zone-1/dns_records') {
+                $payload = ['result' => $state->records, 'result_info' => ['total_pages' => 1]];
+            } elseif ($method === 'POST' && $path === '/client/v4/zones/zone-1/dns_records') {
+                $body = json_decode((string) $request->getBody(), true, flags: JSON_THROW_ON_ERROR);
+                if (!is_array($body)) {
+                    throw new \UnexpectedValueException('Cloudflare fake received a non-object request body.');
+                }
+                $row              = ['id' => 'towerdns-new', ...$body];
+                $state->records[] = $row;
+                $payload          = ['result' => $row];
+            } elseif ($method === 'DELETE' && preg_match('~^/client/v4/zones/zone-1/dns_records/([^/]+)$~D', $path, $match) === 1) {
+                $state->records = array_values(array_filter($state->records, static fn(array $row): bool => $row['id'] !== rawurldecode($match[1])));
+                $payload        = ['result' => ['id' => rawurldecode($match[1])]];
+            } else {
+                return Create::promiseFor(new Response(404, ['Content-Type' => 'application/json'], json_encode(['success' => false, 'errors' => [['message' => 'Unexpected fake request']]], JSON_THROW_ON_ERROR)));
+            }
+
+            return Create::promiseFor(new Response(200, ['Content-Type' => 'application/json'], json_encode(['success' => true] + $payload, JSON_THROW_ON_ERROR)));
+        };
+        $stack = HandlerStack::create($handler);
+        $stack->push(Middleware::tap(function (RequestInterface $request): void {
+            $this->requests[] = $request;
+        }));
+        $provider = new CloudflareProvider('contract-test-token', new Client(['base_uri' => 'https://api.cloudflare.com/client/v4/', 'handler' => $stack]));
+
+        // Whitespace and hex case normalize to the existing value: no write.
+        $provider->appendRrsetRecord('example.org', '_443._tcp', 'TLSA', 300, '3   1   1   ' . strtoupper(str_repeat('a', 64)));
+        self::assertSame(0, count(array_filter($this->requests, static fn(RequestInterface $request): bool => in_array($request->getMethod(), ['POST', 'DELETE'], true))));
+
+        $provider->appendRrsetRecord('example.org', '_443._tcp', 'TLSA', 300, $newRsa);
+        // An independent writer adds a value between the append and prune calls.
+        $state->records[] = ['id' => 'external-parallel', 'name' => '_443._tcp.example.org', 'type' => 'TLSA', 'ttl' => 1800, 'content' => $external];
+        $provider->removeRrsetRecord('example.org', '_443._tcp', 'TLSA', $rsa);
+
+        $mutations = array_values(array_filter($this->requests, static fn(RequestInterface $request): bool => in_array($request->getMethod(), ['POST', 'DELETE'], true)));
+        self::assertSame(['POST', 'DELETE'], array_map(static fn(RequestInterface $request): string => $request->getMethod(), $mutations));
+        self::assertSame('rsa-old', basename($mutations[1]->getUri()->getPath()));
+        $posted = json_decode((string) $mutations[0]->getBody(), true, flags: JSON_THROW_ON_ERROR);
+        self::assertIsArray($posted);
+        self::assertSame($newRsa, $posted['content'] ?? null);
+        self::assertSame(1800, $state->records[0]['ttl']);
+        self::assertSame(['ecdsa-active', 'eddsa-active', 'foreign-owner', 'towerdns-new', 'external-parallel'], array_column($state->records, 'id'));
+        self::assertSame($external, $state->records[4]['content']);
+        self::assertSame(1, count(array_filter($this->requests, static fn(RequestInterface $request): bool => $request->getMethod() === 'POST')));
+        self::assertSame(1, count(array_filter($this->requests, static fn(RequestInterface $request): bool => $request->getMethod() === 'DELETE')));
+    }
+
     public function testApiTokenIsNotForwardedAcrossRedirects(): void
     {
         $provider = $this->provider([
@@ -94,6 +161,35 @@ final class CloudflareProviderTest extends TestCase
             self::fail('A provider redirect must not be followed with an authenticated request.');
         } catch (CloudflareAPIException) {
             self::assertCount(1, $this->requests);
+        }
+    }
+
+    public function testProviderErrorBodyCannotLeakCredentialLikeText(): void
+    {
+        $provider = $this->provider([new Response(403, [], '{"errors":[{"message":"credential-canary"}]}')]);
+
+        try {
+            $provider->listZones();
+            self::fail('Expected provider rejection.');
+        } catch (CloudflareAPIException $exception) {
+            self::assertStringNotContainsString('credential-canary', $exception->getMessage());
+            self::assertNull($exception->getPrevious());
+            self::assertSame(403, $exception->getCode());
+        }
+    }
+
+    public function testUpstreamClientErrorsKeepStatusWithoutReturningProviderBody(): void
+    {
+        foreach ([400, 401, 403, 404, 409, 429, 500, 503] as $status) {
+            $provider = $this->provider([new Response($status, [], 'credential-canary')]);
+            try {
+                $provider->listZones();
+                self::fail('Expected HTTP error ' . $status . '.');
+            } catch (CloudflareAPIException $exception) {
+                self::assertSame($status, $exception->getCode());
+                self::assertStringNotContainsString('credential-canary', $exception->getMessage());
+                self::assertNull($exception->getPrevious());
+            }
         }
     }
 

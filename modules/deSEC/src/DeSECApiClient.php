@@ -257,19 +257,14 @@ final readonly class DeSECApiClient
             $status = $e->getResponse()->getStatusCode();
             if ($status === 429) {
                 $retryAfter = (int) ($e->getResponse()->getHeaderLine('Retry-After') ?: 60);
-                throw new RateLimitExceededException('deSEC', $retryAfter, $e);
+                throw new RateLimitExceededException('deSEC', $retryAfter);
             }
             throw new DeSECApiException(
-                sprintf('deSEC API HTTP %d: %s', $status, $e->getMessage()),
-                $status,
-                $e,
+                sprintf('deSEC API request failed (HTTP %d).', $status),
+                $status
             );
-        } catch (GuzzleException $e) {
-            throw new DeSECApiException(
-                'deSEC API-Aufruf fehlgeschlagen: ' . $e->getMessage(),
-                $e->getCode(),
-                $e,
-            );
+        } catch (GuzzleException) {
+            throw new DeSECApiException('deSEC API transport failed.');
         }
     }
 

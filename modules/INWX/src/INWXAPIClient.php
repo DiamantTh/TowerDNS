@@ -148,8 +148,8 @@ final class INWXAPIClient
 
         try {
             $response = $this->sdk->login($this->username, $this->password, $this->sharedSecret);
-        } catch (CallFailedException $e) {
-            throw new INWXAPIException('INWX-Login konnte nicht ausgeführt werden.', 0, $e);
+        } catch (CallFailedException) {
+            throw new INWXAPIException('INWX login request failed.');
         }
         $tfaIndicator = $response['resData']['tfa'] ?? false;
         $tfaRequired  = $tfaIndicator === true || $tfaIndicator === 1
@@ -182,18 +182,17 @@ final class INWXAPIClient
         $operation = substr($method, $separator + 1);
         try {
             $response = $this->sdk->call($object, $operation, $params);
-        } catch (CallFailedException $e) {
-            throw new INWXAPIException('INWX-DNS-Aufruf fehlgeschlagen: ' . $method, 0, $e);
+        } catch (CallFailedException) {
+            throw new INWXAPIException('INWX DNS request failed: ' . $method);
         }
 
         $code = (int) ($response['code'] ?? 0);
 
         if ($code < 1000 || $code >= 2000) {
             throw new INWXAPIException(sprintf(
-                'INWX-API-Fehler bei "%s" (Code %d): %s',
+                'INWX API request failed for "%s" (code %d).',
                 $method,
                 $code,
-                (string) ($response['msg'] ?? 'Unbekannter Fehler'),
             ));
         }
 

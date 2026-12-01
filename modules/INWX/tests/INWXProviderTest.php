@@ -34,4 +34,22 @@ final class INWXProviderTest extends TestCase
         $provider = new INWXProvider('test-user', 'test-password', new INWXAPIClient('test-user', 'test-password', $sdk));
         self::assertTrue($provider->verifyConnection()->succeeded());
     }
+
+    public function testProviderErrorMessageCannotLeakCredentialLikeText(): void
+    {
+        $sdk = $this->getMockBuilder(Domrobot::class)->enableOriginalConstructor()->getMock();
+        $sdk->method('login')->willReturn(['code' => 1000, 'resData' => []]);
+        $sdk->method('call')->with('nameserver', 'list', self::anything())->willReturn([
+            'code' => 4001, 'msg' => 'credential-canary', 'resData' => [],
+        ]);
+        $provider = new INWXProvider('test-user', 'test-password', new INWXAPIClient('test-user', 'test-password', $sdk));
+
+        try {
+            $provider->listZones();
+            self::fail('Expected provider rejection.');
+        } catch (\TowerDNS\Module\INWX\INWXAPIException $exception) {
+            self::assertStringNotContainsString('credential-canary', $exception->getMessage());
+            self::assertNull($exception->getPrevious());
+        }
+    }
 }

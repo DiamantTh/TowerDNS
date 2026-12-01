@@ -56,7 +56,7 @@ final class GoogleCloudDNSProvider extends AbstractDNSProvider implements Connec
         try {
             $this->client->managedZones->listManagedZones($this->projectId, ['maxResults' => 1]);
         } catch (GoogleException | GuzzleException $exception) {
-            throw new ProviderRequestException('Google Cloud DNS connection verification failed (HTTP ' . $exception->getCode() . ').', $exception->getCode(), $exception);
+            throw new ProviderRequestException('Google Cloud DNS connection verification failed (HTTP ' . $exception->getCode() . ').', $exception->getCode());
         }
         return ProviderConnectionVerification::success();
     }

@@ -135,8 +135,8 @@ final readonly class NetcupAPIClient
                 // The POST body contains customer and API credentials.
                 RequestOptions::ALLOW_REDIRECTS => false,
             ]);
-        } catch (GuzzleException $e) {
-            throw new NetcupAPIException('Netcup API-Aufruf fehlgeschlagen: ' . $e->getMessage(), 0, $e);
+        } catch (GuzzleException) {
+            throw new NetcupAPIException('Netcup API transport failed.');
         }
 
         if ($response->getStatusCode() < 200 || $response->getStatusCode() >= 300) {
@@ -151,8 +151,7 @@ final readonly class NetcupAPIClient
 
         $status = (int) ($decoded['statuscode'] ?? 0);
         if ($status !== 2000) {
-            $message = (string) ($decoded['longmessage'] ?? $decoded['shortmessage'] ?? 'Unbekannter Fehler');
-            throw new NetcupAPIException(sprintf('Netcup API %s fehlgeschlagen (%d): %s', $action, $status, $message));
+            throw new NetcupAPIException(sprintf('Netcup API action failed (status %d).', $status));
         }
 
         return (array) ($decoded['responsedata'] ?? []);

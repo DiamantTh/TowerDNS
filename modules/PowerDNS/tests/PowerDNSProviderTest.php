@@ -18,6 +18,7 @@ use PHPUnit\Framework\TestCase;
 use Psr\Http\Message\RequestInterface;
 use TowerDNS\Application\Contracts\Capability;
 use TowerDNS\Application\Exception\ProviderRequestException;
+use TowerDNS\Infrastructure\RateLimit\RateLimitExceededException;
 use TowerDNS\Domain\DNS\DNSRecordType;
 use TowerDNS\Domain\DNS\DNSSECState;
 use TowerDNS\Domain\DNS\Record;
@@ -48,6 +49,34 @@ final class PowerDNSProviderTest extends TestCase
         } catch (ProviderRequestException) {
             self::assertCount(1, $this->requests);
             self::assertSame('test-api-key', $this->requests[0]->getHeaderLine('X-API-Key'));
+        }
+    }
+
+    public function testProviderErrorBodyCannotLeakCredentialLikeText(): void
+    {
+        $provider = $this->provider([new Response(403, [], '{"error":"credential-canary"}')]);
+
+        try {
+            $provider->listZones();
+            self::fail('Expected provider rejection.');
+        } catch (ProviderRequestException $exception) {
+            self::assertStringNotContainsString('credential-canary', $exception->getMessage());
+            self::assertNull($exception->getPrevious());
+            self::assertSame(403, $exception->getCode());
+        }
+    }
+
+    public function testHttp429RetainsRetryAfterWithoutProviderBody(): void
+    {
+        $provider = $this->provider([new Response(429, ['Retry-After' => '17'], 'credential-canary')]);
+        try {
+            $provider->listZones();
+            self::fail('Expected provider rate limit.');
+        } catch (RateLimitExceededException $exception) {
+            self::assertSame(429, $exception->getCode());
+            self::assertSame(17, $exception->retryAfter());
+            self::assertStringNotContainsString('credential-canary', $exception->getMessage());
+            self::assertNull($exception->getPrevious());
         }
     }
 

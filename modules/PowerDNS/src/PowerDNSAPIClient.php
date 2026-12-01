@@ -98,22 +98,14 @@ final class PowerDNSAPIClient
             $status = $e->getResponse()->getStatusCode();
             if ($status === 429) {
                 $retryAfter = (int) ($e->getResponse()->getHeaderLine('Retry-After') ?: 5);
-                throw new RateLimitExceededException(PowerDNSProvider::ID, $retryAfter, $e);
-            }
-            $detail = '';
-            try {
-                $raw     = $e->getResponse()->getBody()->getContents();
-                $decoded = json_decode($raw, true);
-                $detail  = is_array($decoded) && isset($decoded['error']) ? (string) $decoded['error'] : $raw;
-            } catch (\Throwable) {
+                throw new RateLimitExceededException(PowerDNSProvider::ID, $retryAfter);
             }
             throw new ProviderRequestException(
-                sprintf('PowerDNS API HTTP %d: %s', $status, $detail ?: $e->getMessage()),
+                sprintf('PowerDNS API request failed (HTTP %d).', $status),
                 $status,
-                $e,
             );
-        } catch (GuzzleException $e) {
-            throw new ProviderRequestException('PowerDNS API-Aufruf fehlgeschlagen: ' . $e->getMessage(), $e->getCode(), $e);
+        } catch (GuzzleException) {
+            throw new ProviderRequestException('PowerDNS API transport failed.');
         }
 
         if ($response->getStatusCode() >= 300 && $response->getStatusCode() < 400) {

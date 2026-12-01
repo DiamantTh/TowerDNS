@@ -293,15 +293,15 @@ final readonly class ManagedZoneDNSService
         RecordValidator::assertTtl($ttl);
         $this->assertProviderTtl($provider, $ttl);
         $after = $records === [] ? null : new Rrset($zone->providerZoneId, $owner, $type, $ttl, $records);
-        if ($provider instanceof \TowerDNS\Application\Contracts\ConditionalRrsetProviderInterface) {
-            $provider->changeRrsetConditionally($before, $after);
-        } else {
-            if (!$provider instanceof \TowerDNS\Application\Contracts\TargetedRrsetMutationProviderInterface
-                || ($add !== [] && !$targeted->appendRecord)
-                || ($remove !== [] && !$targeted->removeRecord)) {
-                throw new \TowerDNS\Application\Exception\CapabilityException('Provider does not support the requested targeted TLSA operation.');
-            }
-            try {
+        try {
+            if ($provider instanceof \TowerDNS\Application\Contracts\ConditionalRrsetProviderInterface) {
+                $provider->changeRrsetConditionally($before, $after);
+            } else {
+                if (!$provider instanceof \TowerDNS\Application\Contracts\TargetedRrsetMutationProviderInterface
+                    || ($add !== [] && !$targeted->appendRecord)
+                    || ($remove !== [] && !$targeted->removeRecord)) {
+                    throw new \TowerDNS\Application\Exception\CapabilityException('Provider does not support the requested targeted TLSA operation.');
+                }
                 // Publish additions first: a failed multi-step rollover leaves the old value in place.
                 foreach (array_values(array_unique($add)) as $value) {
                     $provider->appendRrsetRecord($zone->providerZoneId, $owner, 'TLSA', $ttl, $value);
@@ -309,14 +309,38 @@ final readonly class ManagedZoneDNSService
                 foreach (array_values(array_unique($remove)) as $value) {
                     $provider->removeRrsetRecord($zone->providerZoneId, $owner, 'TLSA', $value);
                 }
-            } catch (\Throwable $error) {
-                // A transport timeout can happen after the provider applied a mutation. Never replay a full RRset replace.
-                $observedAfterError = $this->tlsaSnapshot($owner, $this->currentTlsa($provider, $zone->providerZoneId, $owner), $provider);
-                if ($observedAfterError['records'] === $records && $observedAfterError['ttl'] === $ttl) {
-                    return $observedAfterError + ['change_result' => 'applied_and_read_back_after_transport_error'];
-                }
+            }
+        } catch (\Throwable $error) {
+            if ($error instanceof \TowerDNS\Application\Exception\RrsetConflictException
+                || $error instanceof \TowerDNS\Application\Exception\CapabilityException) {
                 throw $error;
             }
+            // Explicit HTTP rejection statuses mean the provider refused this
+            // operation. Preserve that diagnostic instead of issuing a second
+            // authenticated request. Timeout and server-error statuses remain
+            // ambiguous and are resolved by read-back below.
+            if ($error instanceof \TowerDNS\Application\Exception\ProviderRequestException
+                && $error->getCode() >= 400 && $error->getCode() < 500 && $error->getCode() !== 408) {
+                throw $error;
+            }
+            // A lost response can follow either a provider-native conditional
+            // batch or one step in a targeted multi-record change. Never replay
+            // a full RRset. Read the actual provider state before classifying it.
+            try {
+                $observedAfterError = $this->tlsaSnapshot($owner, $this->currentTlsa($provider, $zone->providerZoneId, $owner), $provider);
+            } catch (\Throwable $readbackError) {
+                throw new \TowerDNS\Application\Exception\ProviderRequestException('Provider write result is unknown because read-back failed. Read the provider state before retrying.', 0, previous: $readbackError);
+            }
+
+            if ($observedAfterError['records'] === $records && $observedAfterError['ttl'] === $ttl) {
+                return $observedAfterError + ['change_result' => 'applied_and_read_back_after_transport_error'];
+            }
+
+            if ($observedAfterError['records'] !== $snapshot['records'] || $observedAfterError['ttl'] !== $snapshot['ttl']) {
+                throw new \TowerDNS\Application\Exception\RrsetConflictException('Provider state changed during the write and does not match the requested result. Read the current RRset before retrying.', 0, previous: $error);
+            }
+
+            throw $error;
         }
         $observed = $this->tlsaSnapshot($owner, $this->currentTlsa($provider, $zone->providerZoneId, $owner), $provider);
         if ($observed['records'] !== $records || $observed['ttl'] !== $ttl) {

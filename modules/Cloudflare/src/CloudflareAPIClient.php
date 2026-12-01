@@ -281,16 +281,10 @@ final class CloudflareAPIClient
         try {
             $response = $this->http->request($method, $path, $options);
         } catch (BadResponseException $e) {
-            $raw = (string) $e->getResponse()->getBody();
-            /** @var array<string, mixed> $decoded */
-            $decoded = json_decode($raw, true) ?? [];
-            $errors  = (array) ($decoded['errors'] ?? []);
-            $msg     = $errors !== []
-                ? (string) (((array) $errors[0])['message'] ?? 'Unbekannter Fehler')
-                : 'HTTP ' . $e->getResponse()->getStatusCode();
-            throw new CloudflareAPIException('Cloudflare-API-Fehler: ' . $msg, $e->getCode(), $e);
-        } catch (GuzzleException $e) {
-            throw new CloudflareAPIException('Cloudflare-Verbindungsfehler: ' . $e->getMessage(), 0, $e);
+            $status = $e->getResponse()->getStatusCode();
+            throw new CloudflareAPIException(sprintf('Cloudflare API request failed (HTTP %d).', $status), $status);
+        } catch (GuzzleException) {
+            throw new CloudflareAPIException('Cloudflare API transport failed.');
         }
 
         if ($response->getStatusCode() >= 300 && $response->getStatusCode() < 400) {
@@ -305,11 +299,7 @@ final class CloudflareAPIClient
         $data = json_decode((string) $response->getBody(), true) ?? [];
 
         if (($data['success'] ?? false) !== true) {
-            $errors = (array) ($data['errors'] ?? []);
-            $msg    = $errors !== []
-                ? (string) (((array) $errors[0])['message'] ?? 'Unbekannter Fehler')
-                : 'Cloudflare-API-Fehler ohne Details';
-            throw new CloudflareAPIException('Cloudflare-API-Fehler: ' . $msg);
+            throw new CloudflareAPIException('Cloudflare API rejected the request.');
         }
 
         return $data;

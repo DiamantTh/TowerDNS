@@ -85,6 +85,20 @@ final class DeSECProviderTest extends TestCase
         }
     }
 
+    public function testProviderErrorBodyCannotLeakCredentialLikeText(): void
+    {
+        $provider = $this->provider([new Response(403, [], 'credential-canary')]);
+
+        try {
+            $provider->listZones();
+            self::fail('Expected provider rejection.');
+        } catch (DeSECApiException $exception) {
+            self::assertStringNotContainsString('credential-canary', $exception->getMessage());
+            self::assertNull($exception->getPrevious());
+            self::assertSame(403, $exception->getCode());
+        }
+    }
+
     /** @param list<Response> $responses */
     private function provider(array $responses): DeSECProvider
     {

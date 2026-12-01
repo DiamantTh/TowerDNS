@@ -760,7 +760,7 @@ final class ManagedZoneDNSServiceTest extends TestCase
         try {
             $service->changeTlsa($user, 42, 7, '_443._tcp', [$new], [$old], $before['version'], 300);
             self::fail('A partially applied multi-step rollover must not be reported as complete.');
-        } catch (\TowerDNS\Application\Exception\ProviderRequestException) {
+        } catch (\TowerDNS\Application\Exception\RrsetConflictException) {
             self::assertSame([$old, $new], $service->tlsaState($user, 42, 7, '_443._tcp')['records']);
         }
 
@@ -787,6 +787,88 @@ final class ManagedZoneDNSServiceTest extends TestCase
 
         self::assertSame([$old, $new], $result['records']);
         self::assertSame('applied_and_read_back_after_transport_error', $result['change_result']);
+    }
+
+    public function testConditionalProviderLostResponseIsClassifiedOnlyAfterProviderReadback(): void
+    {
+        $old      = '3 1 1 ' . str_repeat('a', 64);
+        $new      = '3 1 1 ' . str_repeat('b', 64);
+        $provider = new ConditionalRecordingDNSProvider(
+            [Capability::RECORD_LIST => true, Capability::RECORD_UPDATE => true],
+        );
+        $provider->current         = new Rrset('provider-zone', '_443._tcp', DNSRecordType::parse('TLSA'), 600, [$old]);
+        $provider->throwAfterWrite = new \TowerDNS\Application\Exception\ProviderRequestException('Simulated lost provider response.');
+        $service                   = $this->serviceForZone($provider);
+        $user                      = new User('owner', 'owner@example.test');
+        $before                    = $service->tlsaState($user, 42, 7, '_443._tcp');
+
+        $result = $service->changeTlsa($user, 42, 7, '_443._tcp', [$new], [], $before['version'], 300);
+
+        self::assertSame([$old, $new], $result['records']);
+        self::assertSame('applied_and_read_back_after_transport_error', $result['change_result']);
+        self::assertSame(1, $provider->writes);
+    }
+
+    public function testConditionalProviderFailureWithoutVisibleMutationIsNotReportedAsSuccess(): void
+    {
+        $old      = '3 1 1 ' . str_repeat('a', 64);
+        $new      = '3 1 1 ' . str_repeat('b', 64);
+        $provider = new ConditionalRecordingDNSProvider(
+            [Capability::RECORD_LIST => true, Capability::RECORD_UPDATE => true],
+        );
+        $provider->current          = new Rrset('provider-zone', '_443._tcp', DNSRecordType::parse('TLSA'), 600, [$old]);
+        $provider->throwBeforeWrite = new \TowerDNS\Application\Exception\ProviderRequestException('Simulated provider rejection.');
+        $service                    = $this->serviceForZone($provider);
+        $user                       = new User('owner', 'owner@example.test');
+        $before                     = $service->tlsaState($user, 42, 7, '_443._tcp');
+
+        $this->expectException(\TowerDNS\Application\Exception\ProviderRequestException::class);
+        $service->changeTlsa($user, 42, 7, '_443._tcp', [$new], [], $before['version'], 300);
+    }
+
+    public function testDefiniteProviderHttpRejectionIsNotRetriedOrReadBackAsAnUnknownWrite(): void
+    {
+        $old      = '3 1 1 ' . str_repeat('a', 64);
+        $new      = '3 1 1 ' . str_repeat('b', 64);
+        $provider = new ConditionalRecordingDNSProvider([
+            Capability::RECORD_LIST   => true,
+            Capability::RECORD_UPDATE => true,
+        ]);
+        $provider->current          = new Rrset('provider-zone', '_443._tcp', DNSRecordType::parse('TLSA'), 600, [$old]);
+        $provider->throwBeforeWrite = new \TowerDNS\Application\Exception\ProviderRequestException('Provider rejected the request.', 403);
+        $service                    = $this->serviceForZone($provider);
+        $user                       = new User('owner', 'owner@example.test');
+        $before                     = $service->tlsaState($user, 42, 7, '_443._tcp');
+
+        try {
+            $service->changeTlsa($user, 42, 7, '_443._tcp', [$new], [], $before['version'], 300);
+            self::fail('A definite provider rejection must remain an error.');
+        } catch (\TowerDNS\Application\Exception\ProviderRequestException $exception) {
+            self::assertSame(403, $exception->getCode());
+            self::assertSame(0, $provider->writes);
+            self::assertSame(2, $provider->readCalls, 'Only the initial state and explicit service snapshot should be read; no retry/read-back follows a definite rejection.');
+        }
+    }
+
+    public function testConditionalProviderWriteWithFailedReadbackIsReportedAsUnknown(): void
+    {
+        $old                              = '3 1 1 ' . str_repeat('a', 64);
+        $new                              = '3 1 1 ' . str_repeat('b', 64);
+        $provider                         = new ConditionalRecordingDNSProvider([Capability::RECORD_LIST => true, Capability::RECORD_UPDATE => true]);
+        $provider->current                = new Rrset('provider-zone', '_443._tcp', DNSRecordType::parse('TLSA'), 600, [$old]);
+        $provider->throwAfterWrite        = new \TowerDNS\Application\Exception\ProviderRequestException('Simulated lost provider response.');
+        $provider->failReadbackAfterWrite = true;
+        $service                          = $this->serviceForZone($provider);
+        $user                             = new User('owner', 'owner@example.test');
+        $before                           = $service->tlsaState($user, 42, 7, '_443._tcp');
+
+        try {
+            $service->changeTlsa($user, 42, 7, '_443._tcp', [$new], [], $before['version'], 300);
+            self::fail('An unobservable provider write must not be reported as successful.');
+        } catch (\TowerDNS\Application\Exception\ProviderRequestException $exception) {
+            self::assertStringContainsString('result is unknown', $exception->getMessage());
+            self::assertSame(1, $provider->writes);
+        }
     }
 
     public function testTargetedTlsaMutationRejectsStaleTowerDnsRevisionBeforeProviderOperation(): void
@@ -959,12 +1041,20 @@ class RecordingDNSProvider implements DNSProviderInterface, ProviderConstraintPr
 
 final class ConditionalRecordingDNSProvider extends RecordingDNSProvider implements \TowerDNS\Application\Contracts\ConditionalRrsetProviderInterface
 {
-    public ?Rrset $current = null;
-    public int $writes     = 0;
+    public ?Rrset $current               = null;
+    public int $writes                   = 0;
+    public ?\Throwable $throwBeforeWrite = null;
+    public ?\Throwable $throwAfterWrite  = null;
+    public bool $failReadbackAfterWrite  = false;
+    public int $readCalls                = 0;
 
     #[\Override]
     public function listRrsets(string $zoneId): array
     {
+        ++$this->readCalls;
+        if ($this->failReadbackAfterWrite && $this->writes > 0) {
+            throw new \TowerDNS\Application\Exception\ProviderRequestException('Simulated provider read-back failure.');
+        }
         return $this->current instanceof Rrset ? [$this->current] : [];
     }
 
@@ -974,8 +1064,14 @@ final class ConditionalRecordingDNSProvider extends RecordingDNSProvider impleme
         if ($this->current !== $before) {
             throw new \TowerDNS\Application\Exception\RrsetConflictException('Concurrent edit.');
         }
+        if ($this->throwBeforeWrite instanceof \Throwable) {
+            throw $this->throwBeforeWrite;
+        }
         ++$this->writes;
         $this->current = $after;
+        if ($this->throwAfterWrite instanceof \Throwable) {
+            throw $this->throwAfterWrite;
+        }
     }
 }
 

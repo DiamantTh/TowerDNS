@@ -271,8 +271,8 @@ final class OVHcloudProvider extends AbstractDNSProvider implements ConnectionVe
     {
         try {
             $this->request('POST', $this->zonePath($zoneId) . '/refresh');
-        } catch (ProviderRequestException $e) {
-            throw new ProviderRequestException('OVH hat die Änderung gespeichert, aber die Veröffentlichung der Zone ist fehlgeschlagen. Bitte die Zone bei OVH aktualisieren.', previous: $e);
+        } catch (ProviderRequestException) {
+            throw new ProviderRequestException('OVH hat die Änderung gespeichert, aber die Veröffentlichung der Zone ist fehlgeschlagen. Bitte die Zone bei OVH aktualisieren.');
         }
     }
 
@@ -287,9 +287,9 @@ final class OVHcloudProvider extends AbstractDNSProvider implements ConnectionVe
                 'DELETE' => $this->client->delete($path),
                 default  => throw new \LogicException('Unsupported OVH API method.'),
             };
-        } catch (GuzzleException | \JsonException $e) {
+        } catch (GuzzleException | \JsonException) {
             // Avoid exposing signed request headers or response bodies containing credentials.
-            throw new ProviderRequestException('OVH DNS-API-Anfrage fehlgeschlagen (' . $method . ').', previous: $e);
+            throw new ProviderRequestException('OVH DNS-API-Anfrage fehlgeschlagen (' . $method . ').');
         }
     }
 }
