@@ -6,6 +6,8 @@ set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/towerdns-package-test.XXXXXX")
 archive="$tmp/towerdns.tar.gz"
+checksum="$archive.sha256"
+manifest="$archive.manifest.json"
 http_pid=
 wrong_root_pid=
 cleanup() {
@@ -17,6 +19,14 @@ trap cleanup EXIT HUP INT TERM
 
 cd "$root"
 npm run package:distribution -- "$archive"
+test -f "$checksum"
+test -f "$manifest"
+(cd "$tmp" && sha256sum --check "$(basename "$checksum")")
+php -r '
+$m=json_decode(file_get_contents($argv[1]),true,512,JSON_THROW_ON_ERROR);
+$actual=hash_file("sha256",$argv[2]);
+if (($m["schema_version"]??null)!==1 || ($m["artifact"]??null)!==basename($argv[2]) || ($m["bytes"]??null)!==filesize($argv[2]) || !hash_equals((string)($m["sha256"]??""),$actual) || !preg_match("/^([0-9a-f]{40}|[0-9a-f]{64})$/",(string)($m["commit"]??"")) || !is_bool($m["working_tree_clean"]??null) || ($m["signed"]??true)!==false || !preg_match("/^[0-9a-f]{64}$/",(string)($m["asset_release_id"]??""))) { fwrite(STDERR,"Invalid distribution build manifest.\n"); exit(1); }
+' "$manifest" "$archive"
 mkdir "$tmp/unpacked"
 tar -xzf "$archive" -C "$tmp/unpacked"
 app="$tmp/unpacked/towerdns"

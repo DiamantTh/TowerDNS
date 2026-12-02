@@ -1,14 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 
 const root = process.cwd();
 const requestedOutput = process.argv[2];
 const git = run('git', ['rev-parse', '--short=12', 'HEAD'], root).trim();
+const fullCommit = run('git', ['rev-parse', 'HEAD'], root).trim();
+const workingTreeClean = run('git', ['status', '--porcelain', '--untracked-files=no'], root).trim() === '';
 const output = resolve(root, requestedOutput ?? `dist/towerdns-${git}.tar.gz`);
 const partialOutput = `${output}.partial-${process.pid}`;
+const checksumOutput = `${output}.sha256`;
+const partialChecksumOutput = `${checksumOutput}.partial-${process.pid}`;
+const manifestOutput = `${output}.manifest.json`;
+const partialManifestOutput = `${manifestOutput}.partial-${process.pid}`;
 const temp = mkdtempSync(join(tmpdir(), 'towerdns-package-'));
 const stage = join(temp, 'towerdns');
 
@@ -92,9 +99,30 @@ try {
     renameSync(partialOutput, output);
 
     const bytes = statSync(output).size;
+    const sha256 = createHash('sha256').update(compressed.stdout).digest('hex');
+    const manifest = {
+        schema_version: 1,
+        artifact: basename(output),
+        bytes,
+        sha256,
+        commit: fullCommit,
+        commit_short: git,
+        working_tree_clean: workingTreeClean,
+        source_date_epoch: Number(epoch),
+        asset_release_id: activation.id,
+        signed: false,
+    };
+    writeFileSync(partialChecksumOutput, `${sha256}  ${basename(output)}\n`, { mode: 0o644 });
+    renameSync(partialChecksumOutput, checksumOutput);
+    writeFileSync(partialManifestOutput, `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o644 });
+    renameSync(partialManifestOutput, manifestOutput);
+
     process.stdout.write(`Prepared TowerDNS distribution: ${output} (${bytes} bytes)\n`);
+    process.stdout.write(`SHA-256: ${sha256}\nBuild manifest: ${manifestOutput}\n`);
     process.stdout.write('The archive contains production vendor dependencies and an activated, fully verified frontend release.\n');
 } finally {
     rmSync(partialOutput, { force: true });
+    rmSync(partialChecksumOutput, { force: true });
+    rmSync(partialManifestOutput, { force: true });
     rmSync(temp, { recursive: true, force: true });
 }
