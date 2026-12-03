@@ -43,6 +43,25 @@ final class TlsaGenerateHandlerTest extends TestCase
         );
     }
 
+    public function testInvalidCertificateResponseDoesNotCacheTheRefreshedCsrfToken(): void
+    {
+        $handler = new TlsaGenerateHandler(new TlsaGenerator(), new Psr16Cache(new ArrayAdapter()));
+        $guard   = $this->createMock(CsrfGuardInterface::class);
+        $guard->expects(self::once())->method('validateToken')->with('synthetic', 'tlsa_preview')->willReturn(true);
+        $guard->expects(self::once())->method('generateToken')->with('tlsa_preview')->willReturn('next');
+        $response = $handler->handle(new ServerRequest()->withMethod('POST')
+            ->withAttribute(User::class, new User('user-1', 'test@example.test'))
+            ->withAttribute(CsrfMiddleware::GUARD_ATTRIBUTE, $guard)
+            ->withParsedBody(['csrf_token' => 'synthetic']));
+
+        self::assertSame(422, $response->getStatusCode());
+        self::assertSame('no-store', $response->getHeaderLine('Cache-Control'));
+        self::assertJsonStringEqualsJsonString(
+            '{"error":"invalid_certificate_or_parameters","csrf_token":"next"}',
+            (string) $response->getBody(),
+        );
+    }
+
     public function testPreviewIsRateLimitedPerAuthenticatedUser(): void
     {
         $handler = new TlsaGenerateHandler(new TlsaGenerator(), new Psr16Cache(new ArrayAdapter()));

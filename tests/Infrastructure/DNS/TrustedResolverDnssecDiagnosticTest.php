@@ -4,7 +4,13 @@ declare(strict_types=1);
 
 namespace TowerDNS\Tests\Infrastructure\DNS;
 
+use GuzzleHttp\Client;
+use GuzzleHttp\Handler\MockHandler;
+use GuzzleHttp\HandlerStack;
+use GuzzleHttp\Psr7\Response;
 use PHPUnit\Framework\TestCase;
+use Psr\Http\Message\RequestInterface;
+use Psr\Http\Message\StreamInterface;
 use TowerDNS\Infrastructure\DNS\TrustedResolverDnssecDiagnostic;
 
 /** @psalm-api PHPUnit discovers this test at runtime. */
@@ -33,6 +39,35 @@ final class TrustedResolverDnssecDiagnosticTest extends TestCase
 
         self::assertSame('secure', $result->status);
         self::assertSame('trusted_https_resolver_ad', $result->method);
+    }
+
+    public function testHttpsTransportBoundsUndeclaredResponseSizeAndDisablesRedirects(): void
+    {
+        $endpoint = 'https://resolver.example.test/dns-query';
+        foreach ([
+            new Response(200, ['Content-Type' => 'application/dns-message'], str_repeat('x', 65_536)),
+            new Response(302, ['Location' => 'https://other.example.test/dns-query']),
+        ] as $response) {
+            $transport  = new MockHandler([$response, new Response(500)]);
+            $stack      = HandlerStack::create($transport);
+            $diagnostic = new TrustedResolverDnssecDiagnostic($endpoint, client: new Client(['handler' => $stack]));
+
+            self::assertSame('indeterminate', $diagnostic->validateTlsa('_443._tcp.example.test', 'example.test')->status);
+            self::assertCount(1, $transport);
+            $request = $transport->getLastRequest();
+            $options = $transport->getLastOptions();
+            self::assertInstanceOf(RequestInterface::class, $request);
+            self::assertSame($endpoint, (string) $request->getUri());
+            self::assertSame(1.5, $options['timeout']);
+            self::assertSame(0.8, $options['connect_timeout']);
+            self::assertTrue($options['verify']);
+            self::assertFalse($options['allow_redirects']);
+            if ($response->getStatusCode() === 200) {
+                $sink = $options['sink'];
+                self::assertInstanceOf(StreamInterface::class, $sink);
+                self::assertSame(0, $sink->getSize());
+            }
+        }
     }
 
     public function testAuthenticatedAbsenceOfDsCanEstablishInsecureDelegation(): void

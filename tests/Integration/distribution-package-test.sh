@@ -112,8 +112,16 @@ grep -q 'Installation successful!' "$tmp/success.html"
 test -f "$app/configs/.installed"
 
 code=$(curl --silent --cookie "$cookies" --cookie-jar "$cookies" --output "$tmp/login.html" --write-out '%{http_code}' \
+    --dump-header "$tmp/login-page.headers" \
     "http://127.0.0.1:$port/login.php")
 [ "$code" = '200' ]
+grep -qi '^Content-Type: text/html' "$tmp/login-page.headers"
+grep -qi '^Cache-Control: no-store' "$tmp/login-page.headers"
+grep -qi '^Referrer-Policy: strict-origin-when-cross-origin' "$tmp/login-page.headers"
+grep -qi '^X-Frame-Options: DENY' "$tmp/login-page.headers"
+grep -qi '^X-Content-Type-Options: nosniff' "$tmp/login-page.headers"
+grep -qi "^Content-Security-Policy:.*script-src 'self';.*frame-ancestors 'none'" "$tmp/login-page.headers"
+cp "$cookies" "$tmp/anonymous.cookies"
 csrf=$(sed -n 's/.*"csrfToken":"\([^"]*\)".*/\1/p' "$tmp/login.html" | head -n 1)
 [ -n "$csrf" ]
 code=$(curl --silent --cookie "$cookies" --cookie-jar "$cookies" --dump-header "$tmp/login.headers" --output /dev/null --write-out '%{http_code}' \
@@ -125,6 +133,14 @@ code=$(curl --silent --cookie "$cookies" --cookie-jar "$cookies" --output "$tmp/
     "http://127.0.0.1:$port/index.php")
 [ "$code" = '200' ]
 grep -q '"page":"dashboard"' "$tmp/dashboard.html"
+anonymous_id=$(awk '$6 == "towerdns_session" { print $7 }' "$tmp/anonymous.cookies")
+authenticated_id=$(awk '$6 == "towerdns_session" { print $7 }' "$cookies")
+[ -n "$anonymous_id" ]
+[ -n "$authenticated_id" ]
+[ "$anonymous_id" != "$authenticated_id" ]
+code=$(curl --silent --cookie "$tmp/anonymous.cookies" --output /dev/null --write-out '%{http_code}' \
+    "http://127.0.0.1:$port/index.php")
+[ "$code" = '302' ]
 code=$(curl --silent --cookie "$cookies" --cookie-jar "$cookies" --output "$tmp/locked.html" --write-out '%{http_code}' \
     "http://127.0.0.1:$port/install.php")
 [ "$code" = '403' ]
@@ -150,6 +166,21 @@ for asset in "$main" "$css"; do
     done
 done
 
+code=$(curl --silent --cookie "$cookies" --output /dev/null --write-out '%{http_code}' \
+    --header 'Content-Type: application/json' --data '{}' "http://127.0.0.1:$port/logout")
+[ "$code" = '400' ]
+code=$(curl --silent --cookie "$cookies" --cookie-jar "$cookies" --output "$tmp/dashboard.html" --write-out '%{http_code}' \
+    "http://127.0.0.1:$port/index.php")
+[ "$code" = '200' ]
+csrf=$(sed -n 's/.*"csrfToken":"\([^"]*\)".*/\1/p' "$tmp/dashboard.html" | head -n 1)
+[ -n "$csrf" ]
+code=$(curl --silent --cookie "$cookies" --output /dev/null --write-out '%{http_code}' \
+    --data-urlencode "csrf_token=$csrf" "http://127.0.0.1:$port/logout")
+[ "$code" = '302' ]
+code=$(curl --silent --cookie "$cookies" --output /dev/null --write-out '%{http_code}' \
+    "http://127.0.0.1:$port/index.php")
+[ "$code" = '302' ]
+
 kill "$http_pid" 2>/dev/null || true
 wait "$http_pid" 2>/dev/null || true
 http_pid=
@@ -166,4 +197,4 @@ done
 [ "$code" = '503' ]
 grep -q 'DocumentRoot' "$tmp/wrong-root.body"
 
-printf '%s\n' 'Prepared package fresh SQLite installation, administrator login, installer lock, immutable CSS/JS identity/br/zstd delivery, and wrong-DocumentRoot rejection verified.'
+printf '%s\n' 'Prepared package fresh SQLite installation, login rotation, logout invalidation, JSON CSRF rejection, HTTP security headers, installer lock, immutable CSS/JS delivery, and wrong-DocumentRoot rejection verified.'

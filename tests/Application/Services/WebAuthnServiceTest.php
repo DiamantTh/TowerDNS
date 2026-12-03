@@ -205,6 +205,78 @@ final class WebAuthnServiceTest extends TestCase
         );
     }
 
+    public function testRegistersAndAuthenticatesEphemeralEs256CredentialAndRejectsStaleCounter(): void
+    {
+        $service = $this->service();
+        $key     = openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_EC, 'curve_name' => 'prime256v1']);
+        self::assertInstanceOf(\OpenSSLAsymmetricKey::class, $key);
+        $details = openssl_pkey_get_details($key);
+        self::assertIsArray($details);
+        $x = $details['ec']['x'] ?? null;
+        $y = $details['ec']['y'] ?? null;
+        self::assertIsString($x);
+        self::assertIsString($y);
+        self::assertLessThanOrEqual(32, strlen($x));
+        self::assertLessThanOrEqual(32, strlen($y));
+        $x = str_pad($x, 32, "\0", STR_PAD_LEFT);
+        $y = str_pad($y, 32, "\0", STR_PAD_LEFT);
+
+        $id      = 'credential-id';
+        $options = $service->createRegistrationOptions('user-1', 'person@example.test', 'Person');
+        // COSE EC2 key with ES256, P-256 and the generated public coordinates.
+        $cose              = "\xa5\x01\x02\x03\x26\x20\x01\x21\x58\x20" . $x . "\x22\x58\x20" . $y;
+        $authenticatorData = hash('sha256', 'example.test', true) . "\x45" . pack('N', 0)
+            . str_repeat("\0", 16) . pack('n', strlen($id)) . $id . $cose;
+        // A none attestation carries no attestation statement or device identity.
+        $attestation = "\xa3\x63fmt\x64none\x67attStmt\xa0\x68authData\x58"
+            . chr(strlen($authenticatorData)) . $authenticatorData;
+        $registration = json_encode([
+            'id'       => $this->base64Url($id),
+            'rawId'    => $this->base64Url($id),
+            'type'     => 'public-key',
+            'response' => [
+                'clientDataJSON' => $this->base64Url(json_encode([
+                    'type'      => 'webauthn.create',
+                    'challenge' => $this->base64Url($options->challenge),
+                    'origin'    => 'https://example.test',
+                ], JSON_THROW_ON_ERROR)),
+                'attestationObject' => $this->base64Url($attestation),
+            ],
+        ], JSON_THROW_ON_ERROR);
+        $credential = $service->parseAndValidateRegistration($registration, $options);
+        self::assertSame($id, $credential->publicKeyCredentialId);
+        self::assertSame('user-1', $credential->userHandle);
+
+        $rejected = $service->createAuthenticationOptions([$id]);
+        foreach ([
+            $this->assertionJson($rejected->challenge, 'https://example.test', 'example.test', 0x05, $key, signDifferentData: true),
+            $this->assertionJson($rejected->challenge, 'https://example.test', 'example.test', 0x04, $key),
+        ] as $invalidAssertion) {
+            try {
+                $service->parseAndValidateAuthentication($invalidAssertion, clone $credential, $rejected);
+                self::fail('An invalid signature or missing user presence must prevent authentication.');
+            } catch (AuthenticatorResponseVerificationException $exception) {
+                self::assertNotSame('', $exception->getMessage());
+            }
+        }
+
+        $assertion = $service->createAuthenticationOptions([$id]);
+        $verified  = $service->parseAndValidateAuthentication(
+            $this->assertionJson($assertion->challenge, 'https://example.test', 'example.test', 0x05, $key),
+            $credential,
+            $assertion,
+        );
+        self::assertSame(1, $verified->counter);
+
+        $newChallenge = $service->createAuthenticationOptions([$id]);
+        $this->expectException(\Webauthn\Exception\CounterException::class);
+        $service->parseAndValidateAuthentication(
+            $this->assertionJson($newChallenge->challenge, 'https://example.test', 'example.test', 0x05, $key),
+            $verified,
+            $newChallenge,
+        );
+    }
+
     private function credentialRecord(): CredentialRecord
     {
         return new CredentialRecord(
@@ -220,7 +292,7 @@ final class WebAuthnServiceTest extends TestCase
         );
     }
 
-    private function assertionJson(string $challenge, string $origin, string $rpId, int $flags): string
+    private function assertionJson(string $challenge, string $origin, string $rpId, int $flags, ?\OpenSSLAsymmetricKey $key = null, bool $signDifferentData = false): string
     {
         $credentialId = 'credential-id';
         $clientData   = json_encode([
@@ -229,8 +301,13 @@ final class WebAuthnServiceTest extends TestCase
             'origin'      => $origin,
             'crossOrigin' => false,
         ], JSON_THROW_ON_ERROR);
-        $authData = hash('sha256', $rpId, true) . chr($flags) . pack('N', 1);
-        $id       = $this->base64Url($credentialId);
+        $authData  = hash('sha256', $rpId, true) . chr($flags) . pack('N', 1);
+        $id        = $this->base64Url($credentialId);
+        $signature = 'invalid-test-signature';
+        if ($key instanceof \OpenSSLAsymmetricKey) {
+            $signedData = $authData . hash('sha256', $clientData, true);
+            self::assertTrue(openssl_sign($signDifferentData ? 'different message' : $signedData, $signature, $key, OPENSSL_ALGO_SHA256));
+        }
 
         return json_encode([
             'id'       => $id,
@@ -239,7 +316,7 @@ final class WebAuthnServiceTest extends TestCase
             'response' => [
                 'clientDataJSON'    => $this->base64Url($clientData),
                 'authenticatorData' => $this->base64Url($authData),
-                'signature'         => $this->base64Url('invalid-test-signature'),
+                'signature'         => $this->base64Url($signature),
                 'userHandle'        => $this->base64Url('user-1'),
             ],
         ], JSON_THROW_ON_ERROR);

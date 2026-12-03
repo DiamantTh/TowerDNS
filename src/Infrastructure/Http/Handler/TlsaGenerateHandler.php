@@ -54,7 +54,7 @@ final readonly class TlsaGenerateHandler implements RequestHandlerInterface
         } catch (RateLimitExceededException $error) {
             return new JsonResponse(['error' => 'rate_limited', 'csrf_token' => $token], 429, ['Cache-Control' => 'no-store', 'Retry-After' => (string) $error->retryAfter()]);
         } catch (\InvalidArgumentException) {
-            return new JsonResponse(['error' => 'invalid_certificate_or_parameters', 'csrf_token' => $token], 422);
+            return new JsonResponse(['error' => 'invalid_certificate_or_parameters', 'csrf_token' => $token], 422, ['Cache-Control' => 'no-store']);
         }
     }
     /** @return list<int> */

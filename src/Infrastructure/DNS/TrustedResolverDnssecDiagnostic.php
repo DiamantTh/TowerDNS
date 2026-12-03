@@ -5,6 +5,9 @@ declare(strict_types=1);
 namespace TowerDNS\Infrastructure\DNS;
 
 use GuzzleHttp\Client;
+use GuzzleHttp\ClientInterface;
+use GuzzleHttp\Psr7\FnStream;
+use GuzzleHttp\Psr7\Utils;
 use TowerDNS\Application\Contracts\DnssecDiagnosticInterface;
 use TowerDNS\Application\DTO\DnssecValidationResult;
 
@@ -15,8 +18,14 @@ use TowerDNS\Application\DTO\DnssecValidationResult;
  */
 final readonly class TrustedResolverDnssecDiagnostic implements DnssecDiagnosticInterface
 {
+    private const int MAX_DNS_MESSAGE_SIZE = 65_535;
+
     /** @param null|\Closure(string, int, int): string $queryFunction Test seam returning a DNS wire response. */
-    public function __construct(private string $endpoint = '', private ?\Closure $queryFunction = null) {}
+    public function __construct(
+        private string $endpoint = '',
+        private ?\Closure $queryFunction = null,
+        private ?ClientInterface $client = null,
+    ) {}
 
     #[\Override]
     public function validateTlsa(string $ownerFqdn, string $zoneName): DnssecValidationResult
@@ -152,16 +161,31 @@ final readonly class TrustedResolverDnssecDiagnostic implements DnssecDiagnostic
 
     private function httpsQuery(string $packet): string
     {
-        $client   = new Client(['timeout' => 1.5, 'connect_timeout' => 0.8, 'allow_redirects' => false, 'http_errors' => false, 'verify' => true]);
-        $response = $client->post($this->endpoint, [
-            'headers' => ['Accept' => 'application/dns-message', 'Content-Type' => 'application/dns-message'],
-            'body'    => $packet,
+        $buffer = Utils::streamFor('');
+        $sink   = FnStream::decorate($buffer, [
+            'write' => static function (string $chunk) use ($buffer): int {
+                if ($buffer->tell() + strlen($chunk) > self::MAX_DNS_MESSAGE_SIZE) {
+                    throw new \RuntimeException('Configured DNSSEC resolver response size is invalid.');
+                }
+                return $buffer->write($chunk);
+            },
         ]);
-        if ($response->getStatusCode() !== 200 || !str_starts_with(strtolower($response->getHeaderLine('Content-Type')), 'application/dns-message')) {
+        $response = ($this->client ?? new Client())->request('POST', $this->endpoint, [
+            'timeout'         => 1.5,
+            'connect_timeout' => 0.8,
+            'allow_redirects' => false,
+            'http_errors'     => false,
+            'verify'          => true,
+            'sink'            => $sink,
+            'headers'         => ['Accept' => 'application/dns-message', 'Content-Type' => 'application/dns-message'],
+            'body'            => $packet,
+        ]);
+        $contentType = explode(';', $response->getHeaderLine('Content-Type'), 2)[0];
+        if ($response->getStatusCode() !== 200 || strtolower(trim($contentType)) !== 'application/dns-message') {
             throw new \RuntimeException('Configured DNSSEC resolver returned an invalid response.');
         }
         $body = (string) $response->getBody();
-        if ($body === '' || strlen($body) > 65535) {
+        if ($body === '' || strlen($body) > self::MAX_DNS_MESSAGE_SIZE) {
             throw new \RuntimeException('Configured DNSSEC resolver response size is invalid.');
         }
 
