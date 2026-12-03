@@ -138,3 +138,13 @@ Ergebnisse von den neuen Läufen.
 | `composer validate --strict`, `composer check-platform-reqs`, `composer audit`, `npm audit` | PASS. Beide Audits meldeten keine bekannten Schwachstellen. |
 | `composer check` | PASS, 627 Tests, 3.368 Assertions, 4 Skips (zwei native Server-Restores und zwei Provider-Live-Tests). Lint, Format, PHPCS, Rector, PHPStan und Psalm bestanden. Psalm meldete weiterhin 750 informative Befunde. |
 | Gezielter PHPUnit-Lauf aus `WebAuthnServiceTest.php`, `TrustedResolverDnssecDiagnosticTest.php` und `TlsaGenerateHandlerTest.php` | PASS, 21 Tests und 185 Assertions. |
+
+## Ergänzende 13C-Prüfungen
+
+| Sicherheitsgrenze | Test und Ergebnis | Aussagebereich |
+|---|---|---|
+| PowerDNS-Zielbindung | `ProviderEndpointPolicyTest.php` und `PowerDNSProviderTest.php`: 25 Tests, 45 Assertions | Standardmäßig prüft der Adapter beim Verbindungsaufbau auch bereits gespeicherte Endpunkte. Für Hostnamen übergibt er nur die geprüften Adressen an libcurl. HTTP-Redirects und Proxys werden für diese Verbindung nicht verwendet. Explizit erlaubte private Netze bleiben eine bewusste Ausnahme. Die Regressionstests prüfen die frühzeitige Ablehnung privater IPv4-/IPv6-Ziele, die Adressdaten, Redirects und die Redaktion von Providerfehlern. |
+| WebAuthn im Browser | `unshare -Urn sh -c 'ip link set lo up && python3 tests/Frontend/webauthn-browser-test.py'`: PASS | Firefox und ein virtueller CTAP2-Authenticator führen Registrierung und eine signierte Assertion über lokales HTTPS mit temporärer CA aus. Die Fixture nutzt die produktive TowerDNS-WebAuthn-Prüfung. Das nachfolgende Sessionverhalten und die Einmaligkeit von Challenges sind in den Handler- und Pakettests belegt. Ein physischer FIDO2-Schlüssel war nicht beteiligt. |
+| Rollen, fremde Zonen und Monitoring-Schreibrechte | `sh tests/Integration/distribution-package-test.sh`: PASS | Ein angemeldetes Konto ohne die nötigen Rechte erhält HTTP 403 für Rollen, fremde Zonen und Admin-Monitoring. Auch Konfiguration, Benachrichtigungseinstellungen und Alarmbestätigung werden abgelehnt. Die fremde Zone ist im Test real in SQLite vorhanden, ihr Name bleibt unveröffentlicht und beide Monitoringtabellen bleiben leer. |
+
+Der abschließende `composer check` bestand mit 629 Tests, 3.372 Assertions und vier Skips für die beiden nativen Server-Restores und die beiden Provider-Live-Tests. Psalm meldete 751 informative Befunde und keine Fehler. Frontendprüfung, Assetaktivierung, drei Node-Tests, Firefox in de-DE und en-GB sowie Composer-Plattformcheck und beide Audits bestanden erneut.

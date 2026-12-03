@@ -44,8 +44,9 @@ final class PowerDNSProvider extends AbstractDNSProvider implements TargetedRrse
         string $apiKey,
         string $serverId = 'localhost',
         ?ClientInterface $http = null,
+        bool $allowPrivateNetwork = false,
     ) {
-        $this->client = new PowerDNSAPIClient($baseUrl, $apiKey, $serverId, $http);
+        $this->client = new PowerDNSAPIClient($baseUrl, $apiKey, $serverId, $http, $allowPrivateNetwork);
         parent::__construct();
     }
 
@@ -96,11 +97,11 @@ final class PowerDNSProvider extends AbstractDNSProvider implements TargetedRrse
             'immediate',
             true,
             [
-                'server_id' => $this->client->serverId(),
+                'server_id'                       => $this->client->serverId(),
                 'pdns_targeted_record_operations' => $this->client->supportsExtend(),
-                'pdns_server_version' => $this->client->serverVersion() ?? 'unknown',
-                'pdns_operation_version_floor' => '4.9.12 or 5.0.2',
-                'pdns_version_detection' => 'server_info_endpoint',
+                'pdns_server_version'             => $this->client->serverVersion() ?? 'unknown',
+                'pdns_operation_version_floor'    => '4.9.12 or 5.0.2',
+                'pdns_version_detection'          => 'server_info_endpoint',
             ],
         );
     }

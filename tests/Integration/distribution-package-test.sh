@@ -181,6 +181,58 @@ code=$(curl --silent --cookie "$cookies" --output /dev/null --write-out '%{http_
     "http://127.0.0.1:$port/index.php")
 [ "$code" = '302' ]
 
+account_id=$(php -r '
+    require $argv[1] . "/vendor/autoload.php";
+    $db = \Doctrine\DBAL\DriverManager::getConnection(["driver" => "pdo_sqlite", "path" => $argv[1] . "/data/towerdns.sqlite"]);
+    $clock = new \TowerDNS\Infrastructure\Clock\SystemClock();
+    $account = (int) $db->fetchOne("SELECT MIN(id) FROM accounts");
+    if ($account < 1) { exit(1); }
+    new \TowerDNS\Infrastructure\Persistence\DbalUserRepository($db, $clock)
+        ->create("limited-fixture", "limited@example.test", password_hash($argv[2], PASSWORD_DEFAULT));
+    $now = gmdate("Y-m-d H:i:s");
+    $db->insert("provider_accounts", ["id" => 712, "account_id" => $account, "provider_type" => "desec", "name" => "Fixture", "credentials_encrypted" => "unused-fixture", "created_at" => $now]);
+    $db->insert("managed_zones", ["id" => 713, "account_id" => $account, "provider_account_id" => 712, "provider_zone_id" => "fixture", "canonical_name" => "private-zone.example.test", "created_at" => $now]);
+    echo $account;
+' "$app" "$password")
+code=$(curl --silent --cookie "$cookies" --cookie-jar "$cookies" --output "$tmp/limited-login.html" --write-out '%{http_code}' \
+    "http://127.0.0.1:$port/login.php")
+[ "$code" = '200' ]
+csrf=$(sed -n 's/.*"csrfToken":"\([^"]*\)".*/\1/p' "$tmp/limited-login.html" | head -n 1)
+[ -n "$csrf" ]
+code=$(curl --silent --cookie "$cookies" --cookie-jar "$cookies" --output /dev/null --write-out '%{http_code}' \
+    --data 'email=limited@example.test' --data-urlencode "password=$password" \
+    --data-urlencode "csrf_token=$csrf" "http://127.0.0.1:$port/login.php")
+[ "$code" = '302' ]
+code=$(curl --silent --cookie "$cookies" --cookie-jar "$cookies" --output "$tmp/limited-profile.html" --write-out '%{http_code}' \
+    "http://127.0.0.1:$port/profile.php")
+[ "$code" = '200' ]
+grep -q 'limited@example.test' "$tmp/limited-profile.html"
+csrf=$(sed -n 's/.*"csrfToken":"\([^"]*\)".*/\1/p' "$tmp/limited-profile.html" | head -n 1)
+[ -n "$csrf" ]
+
+for path in '/roles' '/admin/monitoring?zone=713' "/accounts/$account_id/zones/713/monitoring"; do
+    code=$(curl --silent --cookie "$cookies" --output "$tmp/denied.html" --write-out '%{http_code}' "http://127.0.0.1:$port$path")
+    [ "$code" = '403' ] || { printf 'Expected denied access to %s, got %s\n' "$path" "$code" >&2; exit 1; }
+    if grep -Fq 'private-zone.example.test' "$tmp/denied.html"; then exit 1; fi
+done
+for operation in configure alerts; do
+    code=$(curl --silent --cookie "$cookies" --output /dev/null --write-out '%{http_code}' \
+        --data-urlencode "csrf_token=$csrf" --data "operation=$operation" --data 'managed_zone_id=713' \
+        --data 'interval_minutes=60&enabled=1&acknowledge=1&locale=en-GB&minimum=warning&confirmation_runs=2&mute_hours=0' \
+        "http://127.0.0.1:$port/admin/monitoring")
+    [ "$code" = '403' ] || { printf 'Expected denied monitoring %s, got %s\n' "$operation" "$code" >&2; exit 1; }
+done
+code=$(curl --silent --cookie "$cookies" --output /dev/null --write-out '%{http_code}' \
+    --data-urlencode "csrf_token=$csrf" --data 'interval_minutes=60&enabled=1' \
+    "http://127.0.0.1:$port/accounts/$account_id/zones/713/monitoring")
+[ "$code" = '403' ]
+php -r '
+    $db = new PDO("sqlite:" . $argv[1]);
+    foreach (["dns_monitoring_config", "dns_monitoring_alerts"] as $table) {
+        if ((int) $db->query("SELECT COUNT(*) FROM " . $table)->fetchColumn() !== 0) { exit(1); }
+    }
+' "$app/data/towerdns.sqlite"
+
 kill "$http_pid" 2>/dev/null || true
 wait "$http_pid" 2>/dev/null || true
 http_pid=
@@ -197,4 +249,4 @@ done
 [ "$code" = '503' ]
 grep -q 'DocumentRoot' "$tmp/wrong-root.body"
 
-printf '%s\n' 'Prepared package fresh SQLite installation, login rotation, logout invalidation, JSON CSRF rejection, HTTP security headers, installer lock, immutable CSS/JS delivery, and wrong-DocumentRoot rejection verified.'
+printf '%s\n' 'Prepared package verified: SQLite installation, session rotation and logout, JSON CSRF rejection, security headers, role and monitoring authorization, installer lock, immutable assets, and wrong-DocumentRoot rejection.'

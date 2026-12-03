@@ -30,8 +30,9 @@ final class DNSProviderFactoryTest extends TestCase
 
         self::assertNotContains('powerdns', $factory->userManagedTypes());
         self::assertInstanceOf(PowerDNSProvider::class, $factory->build('powerdns', [
-            'base_url' => 'https://pdns.example.test',
-            'api_key'  => 'secret',
+            'base_url'              => 'https://127.0.0.1',
+            'api_key'               => 'secret',
+            'allow_private_network' => '1',
         ]));
     }
 

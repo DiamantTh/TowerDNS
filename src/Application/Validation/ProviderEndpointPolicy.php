@@ -37,8 +37,19 @@ final class ProviderEndpointPolicy
 
     public static function assertAllowed(string $url, bool $allowPrivateNetwork): void
     {
+        self::resolveEndpoint($url, $allowPrivateNetwork);
+    }
+
+    /**
+     * Resolve once for both address validation and the subsequent connection.
+     *
+     * @return array{host: string, port: int, addresses: list<string>}
+     */
+    public static function resolveEndpoint(string $url, bool $allowPrivateNetwork): array
+    {
         $parts = parse_url($url);
-        if (!is_array($parts) || !isset($parts['scheme'], $parts['host']) || $parts['host'] === '') {
+        if (!is_array($parts) || !isset($parts['scheme'], $parts['host']) || $parts['host'] === ''
+                              || isset($parts['user']) || isset($parts['pass']) || isset($parts['query']) || isset($parts['fragment'])) {
             throw new \InvalidArgumentException('Provider endpoint URL is malformed.');
         }
 
@@ -51,21 +62,28 @@ final class ProviderEndpointPolicy
             throw new \InvalidArgumentException('Plaintext HTTP endpoints require an explicit private-network opt-in.');
         }
 
+        $host = strtolower(trim($parts['host'], '[]'));
+        $port = $parts['port'] ?? ($scheme === 'https' ? 443 : 80);
         if ($allowPrivateNetwork) {
-            // Explicit operator opt-in for self-hosted/LAN deployments.
-            return;
+            return ['host' => $host, 'port' => $port, 'addresses' => []];
+        }
+        if (filter_var($host, FILTER_VALIDATE_IP) === false
+            && (filter_var($host, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME) === false || preg_match('/(?:^|\.)[a-z][a-z0-9-]*\.?$/D', $host) !== 1)) {
+            throw new \InvalidArgumentException('Provider endpoint host is invalid.');
         }
 
-        $ips = self::resolveIps($parts['host']);
+        $ips = self::resolveIps($host);
         if ($ips === []) {
             throw new \InvalidArgumentException('Provider endpoint host could not be resolved.');
         }
 
         foreach ($ips as $ip) {
-            if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
+            if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_GLOBAL_RANGE) === false) {
                 throw new \InvalidArgumentException('Provider endpoint resolves to a private or reserved network.');
             }
         }
+
+        return ['host' => $host, 'port' => $port, 'addresses' => $ips];
     }
 
     /** @return list<string> */

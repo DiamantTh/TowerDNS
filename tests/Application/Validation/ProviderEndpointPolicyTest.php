@@ -15,8 +15,16 @@ final class ProviderEndpointPolicyTest extends TestCase
 {
     public function testAllowsPublicHttpsIpLiteral(): void
     {
-        $this->expectNotToPerformAssertions();
-        ProviderEndpointPolicy::assertAllowed('https://1.1.1.1/api', false);
+        self::assertSame(
+            ['host' => '1.1.1.1', 'port' => 8443, 'addresses' => ['1.1.1.1']],
+            ProviderEndpointPolicy::resolveEndpoint('https://1.1.1.1:8443/api', false),
+        );
+    }
+
+    public function testRejectsNonGlobalIpv6Address(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        ProviderEndpointPolicy::resolveEndpoint('https://[fc00::1]/api', false);
     }
 
     public function testRejectsLoopbackIpLiteral(): void

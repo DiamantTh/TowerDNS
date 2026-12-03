@@ -30,3 +30,19 @@ python3 tests/Frontend/account-provider-browser-test.py
 They verify metadata defaults, cleared secrets on provider changes, duplicate
 submit protection, account context, read-only connections and narrow layouts
 in both languages. The monitoring fixture also covers notification settings, keyboard focus, a delivery error, and read-only rendering. State-changing submissions are intercepted in the fixture. The scripts use Firefox Marionette directly. On a host that blocks the test server or headless Firefox inside the coding sandbox, run the same commands in the normal desktop session with Firefox security settings intact.
+### WebAuthn with a virtual authenticator
+
+The browser fixture needs Firefox with Marionette, PHP with Composer
+dependencies, OpenSSL, NSS `certutil`, and Linux user/network namespaces.
+Run it from the repository root:
+
+```sh
+unshare -Urn sh -c 'ip link set lo up && python3 tests/Frontend/webauthn-browser-test.py'
+```
+
+Firefox uses a temporary profile with a test CA. The fixture binds loopback
+HTTPS port 443 in the isolated namespace because TowerDNS validates the exact
+`https://localhost` origin. The browser creates a real credential with the
+virtual authenticator, then presents a signed assertion to TowerDNS's
+WebAuthn service. The Mezzio handler tests separately cover ownership,
+challenge lifetime, and one-time use.

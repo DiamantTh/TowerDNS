@@ -18,12 +18,12 @@ use PHPUnit\Framework\TestCase;
 use Psr\Http\Message\RequestInterface;
 use TowerDNS\Application\Contracts\Capability;
 use TowerDNS\Application\Exception\ProviderRequestException;
-use TowerDNS\Infrastructure\RateLimit\RateLimitExceededException;
 use TowerDNS\Domain\DNS\DNSRecordType;
 use TowerDNS\Domain\DNS\DNSSECState;
 use TowerDNS\Domain\DNS\Record;
 use TowerDNS\Domain\DNS\RecordType;
 use TowerDNS\Domain\DNS\Rrset;
+use TowerDNS\Infrastructure\RateLimit\RateLimitExceededException;
 use TowerDNS\Module\PowerDNS\PowerDNSProvider;
 
 /** @psalm-api Runtime discovery by PHPUnit or local module loading is not statically visible. */
@@ -35,6 +35,13 @@ final class PowerDNSProviderTest extends TestCase
     public function testDoesNotAdvertiseZoneUpdatesWithoutAnUpdateOperation(): void
     {
         self::assertFalse($this->provider([])->capabilities()->supports(Capability::ZONE_UPDATE));
+    }
+
+    public function testRejectsStoredPrivateEndpointBeforeConstructingTheDefaultTransport(): void
+    {
+        $this->expectException(ProviderRequestException::class);
+        $this->expectExceptionMessage('PowerDNS API endpoint is not allowed.');
+        new PowerDNSProvider('https://127.0.0.1/api', 'synthetic-credential');
     }
 
     public function testDoesNotForwardApiKeyAcrossProviderRedirects(): void

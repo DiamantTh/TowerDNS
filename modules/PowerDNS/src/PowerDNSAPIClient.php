@@ -11,15 +11,18 @@ use GuzzleHttp\Client;
 use GuzzleHttp\ClientInterface;
 use GuzzleHttp\Exception\BadResponseException;
 use GuzzleHttp\Exception\GuzzleException;
+use GuzzleHttp\Handler\CurlHandler;
+use GuzzleHttp\HandlerStack;
 use GuzzleHttp\RequestOptions;
 use TowerDNS\Application\Exception\ProviderRequestException;
+use TowerDNS\Application\Validation\ProviderEndpointPolicy;
 use TowerDNS\Infrastructure\RateLimit\RateLimitExceededException;
 
 /** Transport, authentication and server-feature detection for PowerDNS. */
 final class PowerDNSAPIClient
 {
     private readonly ClientInterface $http;
-    private ?bool $supportsExtendFlag = null;
+    private ?bool $supportsExtendFlag   = null;
     private ?string $serverVersionValue = null;
 
     public function __construct(
@@ -27,16 +30,33 @@ final class PowerDNSAPIClient
         private readonly string $apiKey,
         private readonly string $serverId = 'localhost',
         ?ClientInterface $http = null,
+        bool $allowPrivateNetwork = false,
     ) {
         if ($baseUrl === '' || $apiKey === '') {
             throw new ProviderRequestException('PowerDNS-Adapter benoetigt Basis-URL und API-Key.');
         }
-        $this->http = $http ?? new Client([
-            'base_uri'    => rtrim($baseUrl, '/') . '/',
-            'timeout'     => 30,
+        if ($http !== null) {
+            $this->http = $http;
+            return;
+        }
+        try {
+            $endpoint = ProviderEndpointPolicy::resolveEndpoint($baseUrl, $allowPrivateNetwork);
+        } catch (\InvalidArgumentException) {
+            throw new ProviderRequestException('PowerDNS API endpoint is not allowed.');
+        }
+        $options = [
+            'base_uri'        => rtrim($baseUrl, '/') . '/',
+            'timeout'         => 30,
             'connect_timeout' => 5,
-            'http_errors' => true,
-        ]);
+            'http_errors'     => true,
+            'handler'         => HandlerStack::create(new CurlHandler()),
+            'proxy'           => '',
+        ];
+        if ($endpoint['addresses'] !== [] && filter_var($endpoint['host'], FILTER_VALIDATE_IP) === false) {
+            $addresses       = array_map(static fn(string $address): string => str_contains($address, ':') ? '[' . $address . ']' : $address, $endpoint['addresses']);
+            $options['curl'] = [CURLOPT_RESOLVE => [sprintf('%s:%d:%s', $endpoint['host'], $endpoint['port'], implode(',', $addresses))]];
+        }
+        $this->http = new Client($options);
     }
 
     public function serverPath(string $suffix): string
@@ -62,7 +82,7 @@ final class PowerDNSAPIClient
         if (!is_string($version) || preg_match('/^[0-9]+\.[0-9]+\.[0-9]+$/D', $version) !== 1) {
             throw new ProviderRequestException('PowerDNS lieferte eine nicht unterstützte Serverversionsangabe.');
         }
-        $this->serverVersionValue       = $version;
+        $this->serverVersionValue        = $version;
         $parts                           = explode('.', $version . '.0.0');
         [$major, $minor, $patch]         = [(int) $parts[0], (int) $parts[1], (int) $parts[2]];
         return $this->supportsExtendFlag = match (true) {

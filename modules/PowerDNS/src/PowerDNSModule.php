@@ -39,6 +39,7 @@ final readonly class PowerDNSModule implements ProviderModuleInterface
             (string) $credentials['base_url'],
             (string) $credentials['api_key'],
             (string) ($credentials['server_id'] ?? 'localhost'),
+            allowPrivateNetwork: (string) ($credentials['allow_private_network'] ?? '') === '1',
         );
     }
 }
